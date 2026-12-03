@@ -1,0 +1,10 @@
+.git
+**/.venv
+**/node_modules
+frontend/.next
+backend/data
+backend/storage
+**/.pytest_cache
+**/__pycache__
+*.db
+*.sqlite
