@@ -8,7 +8,11 @@ interface ExtractedTextOverlayProps {
   elements: EditorElement[];
   scale: number;
   selectedElementId: string | null;
-  onSelectElement: (elementId: string) => void;
+  selectedElementIds?: string[];
+  onSelectElement: (
+    elementId: string,
+    opts?: { shift?: boolean; toggle?: boolean }
+  ) => void;
   showHitboxes?: boolean;
 }
 
@@ -16,6 +20,7 @@ export function ExtractedTextOverlay({
   elements,
   scale,
   selectedElementId,
+  selectedElementIds = [],
   onSelectElement,
   showHitboxes = true,
 }: ExtractedTextOverlayProps) {
@@ -31,7 +36,8 @@ export function ExtractedTextOverlay({
         )
         .map((el) => {
           const rect = pdfBboxToScreenRect(el.bbox, scale);
-          const isSelected = el.id === selectedElementId;
+          const isSelected =
+            el.id === selectedElementId || selectedElementIds.includes(el.id);
           const isModifiedText =
             el.element_type === "text" &&
             el.original_metadata &&
@@ -44,7 +50,10 @@ export function ExtractedTextOverlay({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onSelectElement(el.id);
+                onSelectElement(el.id, {
+                  shift: e.shiftKey,
+                  toggle: e.ctrlKey || e.metaKey,
+                });
               }}
               style={{
                 left: rect.left,
@@ -58,9 +67,9 @@ export function ExtractedTextOverlay({
                   : "Original PDF image region"
               }
               className={cn(
-                "pointer-events-auto absolute rounded-[2px] border text-left transition-colors cursor-pointer",
+                "pointer-events-auto absolute flex items-start rounded-[2px] border text-left transition-colors cursor-pointer",
                 isSelected
-                  ? "border-blue-600 bg-blue-500/10 ring-2 ring-blue-500/30"
+                  ? "border-blue-600 bg-blue-500/15 ring-2 ring-blue-500/30"
                   : isModifiedText
                   ? "border-emerald-500/70 bg-white/95"
                   : "border-transparent hover:border-blue-400/70 hover:bg-blue-400/5"
@@ -68,7 +77,7 @@ export function ExtractedTextOverlay({
             >
               {isModifiedText && el.element_type === "text" && (
                 <span
-                  className="block w-full overflow-hidden text-ellipsis whitespace-nowrap leading-tight"
+                  className="block w-full overflow-hidden whitespace-pre-wrap break-words leading-snug"
                   style={{
                     fontSize: `${Math.max(6, (el.properties.font_size || 12) * scale)}px`,
                     color: el.properties.color || "#000000",

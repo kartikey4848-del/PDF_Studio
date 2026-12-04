@@ -43,6 +43,8 @@ export default function EditorPage() {
     activePage,
     zoom,
     selectedElementId,
+    selectedElementIds,
+    multiSelectMode,
     pages,
     elements,
     assets,
@@ -59,11 +61,14 @@ export default function EditorPage() {
     previewMode,
     error: storeError,
     initializeDocument,
+    reanalyzeParagraphs,
     setActivePage,
     setZoom,
     setActiveTab,
     setPreviewMode,
+    setMultiSelectMode,
     selectElement,
+    mergeSelectedTextElements,
     executeCommand,
     undo,
     redo,
@@ -301,13 +306,18 @@ export default function EditorPage() {
             activePage={activePage}
             elements={elements}
             selectedElementId={selectedElementId}
+            selectedElementIds={selectedElementIds}
+            multiSelectMode={multiSelectMode}
             assets={assets}
             assetUrls={assetUrls}
             onSelectPage={scrollToPage}
-            onSelectElement={(id, pg) => {
+            onSelectElement={(id, pg, opts) => {
               scrollToPage(pg);
-              selectElement(id);
+              selectElement(id, opts);
             }}
+            onToggleMultiSelectMode={() => setMultiSelectMode(!multiSelectMode)}
+            onMergeSelectedText={() => mergeSelectedTextElements()}
+            onReanalyzeParagraphs={reanalyzeParagraphs}
             onAddText={() => addNewText(activePage)}
             onAddShape={(kind) => addNewShape(activePage, kind)}
             onUploadAsset={async (file) => {
@@ -333,17 +343,27 @@ export default function EditorPage() {
                 activePage={activePage}
                 elements={elements}
                 selectedElementId={selectedElementId}
+                selectedElementIds={selectedElementIds}
+                multiSelectMode={multiSelectMode}
                 assets={assets}
                 assetUrls={assetUrls}
                 onSelectPage={(pg) => {
                   scrollToPage(pg);
                   setMobileToolsOpen(false);
                 }}
-                onSelectElement={(id, pg) => {
+                onSelectElement={(id, pg, opts) => {
                   scrollToPage(pg);
-                  selectElement(id);
+                  selectElement(id, opts);
+                  if (!multiSelectMode && !opts?.shift && !opts?.toggle) {
+                    setMobileToolsOpen(false);
+                  }
+                }}
+                onToggleMultiSelectMode={() => setMultiSelectMode(!multiSelectMode)}
+                onMergeSelectedText={() => {
+                  mergeSelectedTextElements();
                   setMobileToolsOpen(false);
                 }}
+                onReanalyzeParagraphs={reanalyzeParagraphs}
                 onAddText={() => {
                   addNewText(activePage);
                   setMobileToolsOpen(false);
@@ -390,9 +410,12 @@ export default function EditorPage() {
                     elements={pageEls}
                     scale={scale}
                     selectedElementId={previewMode ? null : selectedElementId}
-                    onSelectElement={(id) => {
-                      selectElement(id);
-                      setMobilePropsOpen(true);
+                    selectedElementIds={previewMode ? [] : selectedElementIds}
+                    onSelectElement={(id, opts) => {
+                      selectElement(id, opts);
+                      if (!multiSelectMode && !opts?.shift && !opts?.toggle) {
+                        setMobilePropsOpen(true);
+                      }
                     }}
                     showHitboxes={!previewMode}
                   />
@@ -405,9 +428,11 @@ export default function EditorPage() {
                     assetUrls={assetUrls}
                     selectedElementId={previewMode ? null : selectedElementId}
                     previewMode={previewMode}
-                    onSelectElement={(id) => {
-                      selectElement(id);
-                      if (id) setMobilePropsOpen(true);
+                    onSelectElement={(id, opts) => {
+                      selectElement(id, opts);
+                      if (id && !multiSelectMode && !opts?.shift && !opts?.toggle) {
+                        setMobilePropsOpen(true);
+                      }
                     }}
                     onUpdateElement={(id, patch) => {
                       const curr = useEditorStore.getState().elements[id];
@@ -435,6 +460,8 @@ export default function EditorPage() {
           </div>
           <PropertiesPanel
             element={selectedElement}
+            selectedCount={selectedElementIds.length}
+            onMergeSelected={() => mergeSelectedTextElements()}
             onChange={(id, updated, cmd) => executeCommand(cmd, id, updated)}
             onDelete={deleteSelected}
             onDuplicate={() => {
@@ -514,6 +541,8 @@ export default function EditorPage() {
               </div>
               <PropertiesPanel
                 element={selectedElement}
+                selectedCount={selectedElementIds.length}
+                onMergeSelected={() => mergeSelectedTextElements()}
                 onChange={(id, updated, cmd) => executeCommand(cmd, id, updated)}
                 onDelete={() => {
                   deleteSelected();

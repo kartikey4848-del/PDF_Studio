@@ -20,6 +20,7 @@ class OperationItem(BaseModel):
     source_type: Optional[str] = None
     content: Optional[str] = None
     bbox: Optional[List[float]] = Field(default=None, min_length=4, max_length=4)
+    original_metadata: Optional[Dict[str, Any]] = None
     properties: Optional[Dict[str, Any]] = None
     z_index: Optional[int] = None
     is_deleted: Optional[bool] = None

@@ -131,7 +131,7 @@ def apply_operations(
                 page_id=page.id,
                 element_type=op.element_type or "text",
                 source_type=op.source_type or "user_created",
-                original_metadata=None,
+                original_metadata=op.original_metadata,
                 current_content=op.content,
                 bounding_box=[round(float(v), 2) for v in (op.bbox or [72, 72, 272, 112])],
                 properties=op.properties or {},
@@ -146,6 +146,8 @@ def apply_operations(
                 el.current_content = op.content
             if op.bbox is not None:
                 el.bounding_box = [round(float(v), 2) for v in op.bbox]
+            if op.original_metadata is not None:
+                el.original_metadata = op.original_metadata
             if op.properties is not None:
                 merged_props = dict(el.properties or {})
                 merged_props.update(op.properties)

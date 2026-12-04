@@ -20,6 +20,7 @@ export interface OperationPayload {
   source_type?: string;
   content?: string | null;
   bbox?: [number, number, number, number];
+  original_metadata?: Record<string, unknown> | null;
   properties?: Record<string, unknown>;
   z_index?: number;
   is_deleted?: boolean;

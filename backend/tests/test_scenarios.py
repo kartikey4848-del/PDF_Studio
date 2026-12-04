@@ -107,3 +107,53 @@ def test_oversized_pdf_rejected(client, monkeypatch):
         files={"file": ("tiny.pdf", _build_complex_multi_scenario_pdf(), "application/pdf")},
     )
     assert res.status_code == 413
+
+
+def test_paragraph_grouping_and_multiline_export(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((50, 70), "PROFESSIONAL SUMMARY", fontname="hebo", fontsize=12)
+    # Multi-line wrapped prose paragraph
+    page.insert_text((50, 95), "Software Engineer with deep experience building", fontname="helv", fontsize=10)
+    page.insert_text((50, 108), "scalable backend systems and AI applications.", fontname="helv", fontsize=10)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"name": "Para Tester", "email": "para@example.com", "password": "Password123!"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    up = client.post(
+        "/api/v1/documents/upload",
+        headers=headers,
+        files={"file": ("resume.pdf", pdf_bytes, "application/pdf")},
+    )
+    doc_id = up.json()["id"]
+
+    struct = client.post(f"/api/v1/documents/{doc_id}/analyze", headers=headers).json()
+    els = [e for e in struct["pages"][0]["elements"] if e["element_type"] == "text"]
+
+    # Heading remains separate while the 2 wrapped prose lines merge into 1 paragraph
+    assert any(e["content"] == "PROFESSIONAL SUMMARY" for e in els)
+    para = next(e for e in els if "Software Engineer" in (e["content"] or ""))
+    assert "scalable backend systems" in para["content"]
+    assert len(para["original_metadata"]["redact_rects"]) == 2
+
+    # Replace entire paragraph in one shot and export
+    client.patch(
+        f"/api/v1/documents/{doc_id}/elements/{para['id']}",
+        headers=headers,
+        json={"content": "Staff Full-Stack Architect specializing in PDF engines and distributed APIs."},
+    )
+    exp = client.post(f"/api/v1/documents/{doc_id}/export", headers=headers)
+    assert exp.status_code == 201
+    dl = client.get(f"/api/v1/exports/{exp.json()['id']}/download", headers=headers)
+    out = pymupdf.open(stream=dl.content, filetype="pdf")
+    try:
+        out_txt = out[0].get_text()
+        assert "PROFESSIONAL SUMMARY" in out_txt
+        assert "Staff Full-Stack Architect" in out_txt
+        assert "scalable backend systems" not in out_txt
+    finally:
+        out.close()

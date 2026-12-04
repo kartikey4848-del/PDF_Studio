@@ -37,10 +37,19 @@ interface EditorLeftSidebarProps {
   activePage: number;
   elements: Record<string, EditorElement>;
   selectedElementId: string | null;
+  selectedElementIds: string[];
+  multiSelectMode: boolean;
   assets: AssetItem[];
   assetUrls: Record<string, string>;
   onSelectPage: (pageNumber: number) => void;
-  onSelectElement: (elementId: string, pageNumber: number) => void;
+  onSelectElement: (
+    elementId: string,
+    pageNumber: number,
+    opts?: { shift?: boolean; toggle?: boolean }
+  ) => void;
+  onToggleMultiSelectMode: () => void;
+  onMergeSelectedText: () => void;
+  onReanalyzeParagraphs: () => Promise<void>;
   onAddText: () => void;
   onAddShape: (kind: "rect" | "circle" | "line" | "border" | "signature") => void;
   onUploadAsset: (file: File) => Promise<void>;
@@ -71,10 +80,15 @@ export function EditorLeftSidebar({
   activePage,
   elements,
   selectedElementId,
+  selectedElementIds,
+  multiSelectMode,
   assets,
   assetUrls,
   onSelectPage,
   onSelectElement,
+  onToggleMultiSelectMode,
+  onMergeSelectedText,
+  onReanalyzeParagraphs,
   onAddText,
   onAddShape,
   onUploadAsset,
@@ -234,6 +248,40 @@ export function EditorLeftSidebar({
                 Add Text Box
               </Button>
 
+              <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <Button
+                  variant={multiSelectMode ? "secondary" : "outline"}
+                  size="sm"
+                  className="w-full text-xs"
+                  onClick={onToggleMultiSelectMode}
+                >
+                  {multiSelectMode
+                    ? "Multi-Select Active (Tap Lines)"
+                    : "Select Range / Multi-Line"}
+                </Button>
+                <p className="text-[10px] leading-snug text-slate-500">
+                  Tip: Hold <strong>Shift + Click</strong> from start line to end
+                  line on the page, or toggle Multi-Select above.
+                </p>
+                {selectedElementIds.length >= 2 && (
+                  <Button
+                    size="sm"
+                    className="w-full text-xs"
+                    onClick={onMergeSelectedText}
+                  >
+                    Merge {selectedElementIds.length} Lines into 1 Paragraph
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 w-full text-[11px] text-slate-600"
+                  onClick={() => void onReanalyzeParagraphs()}
+                >
+                  Re-extract Paragraphs from PDF
+                </Button>
+              </div>
+
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -248,24 +296,34 @@ export function EditorLeftSidebar({
                 <p className="text-[11px] font-medium text-slate-500">
                   Extracted & Added Text ({searchableTexts.length})
                 </p>
-                {searchableTexts.map((el) => (
-                  <button
-                    key={el.id}
-                    type="button"
-                    onClick={() => onSelectElement(el.id, el.page_number)}
-                    className={cn(
-                      "w-full rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer",
-                      el.id === selectedElementId
-                        ? "border-blue-500 bg-blue-50/70 text-blue-950"
-                        : "border-slate-200 bg-white hover:bg-slate-50"
-                    )}
-                  >
-                    <p className="truncate font-medium">{el.content}</p>
-                    <p className="mt-0.5 text-[10px] text-slate-400">
-                      Page {el.page_number} • {el.source_type}
-                    </p>
-                  </button>
-                ))}
+                {searchableTexts.map((el) => {
+                  const isSel =
+                    el.id === selectedElementId ||
+                    selectedElementIds.includes(el.id);
+                  return (
+                    <button
+                      key={el.id}
+                      type="button"
+                      onClick={(e) =>
+                        onSelectElement(el.id, el.page_number, {
+                          shift: e.shiftKey,
+                          toggle: e.ctrlKey || e.metaKey || multiSelectMode,
+                        })
+                      }
+                      className={cn(
+                        "w-full rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer",
+                        isSel
+                          ? "border-blue-500 bg-blue-50/70 text-blue-950"
+                          : "border-slate-200 bg-white hover:bg-slate-50"
+                      )}
+                    >
+                      <p className="line-clamp-2 font-medium">{el.content}</p>
+                      <p className="mt-0.5 text-[10px] text-slate-400">
+                        Page {el.page_number} • {el.source_type}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

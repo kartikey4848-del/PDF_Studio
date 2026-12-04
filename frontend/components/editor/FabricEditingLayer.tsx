@@ -21,7 +21,10 @@ interface FabricEditingLayerProps {
   assetUrls: Record<string, string>;
   selectedElementId: string | null;
   previewMode: boolean;
-  onSelectElement: (elementId: string | null) => void;
+  onSelectElement: (
+    elementId: string | null,
+    opts?: { shift?: boolean; toggle?: boolean }
+  ) => void;
   onUpdateElement: (
     elementId: string,
     patch: Partial<EditorElement> & { commandType?: "MOVE_ELEMENT" | "RESIZE_ELEMENT" | "ROTATE_ELEMENT" | "UPDATE_TEXT" }
@@ -98,7 +101,11 @@ export function FabricEditingLayer({
       }
     };
 
-    const handleMouseDown = (opt: { target?: FabricObject | null; scenePoint?: { x: number; y: number } }) => {
+    const handleMouseDown = (opt: {
+      target?: FabricObject | null;
+      scenePoint?: { x: number; y: number };
+      e?: MouseEvent | PointerEvent | TouchEvent;
+    }) => {
       if (opt.target) return;
       // Clicked empty Fabric space -> check Layer 2 original/OCR hitboxes underneath
       const pt = opt.scenePoint;
@@ -122,7 +129,11 @@ export function FabricEditingLayer({
             pdfY <= item.bbox[3]
         );
 
-      onSelectRef.current(hit ? hit.id : null);
+      const ev = opt.e as MouseEvent | undefined;
+      onSelectRef.current(hit ? hit.id : null, {
+        shift: Boolean(ev?.shiftKey),
+        toggle: Boolean(ev?.ctrlKey || ev?.metaKey),
+      });
     };
 
     const handleModified = (opt: { target?: FabricObject }) => {

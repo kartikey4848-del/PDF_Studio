@@ -222,27 +222,40 @@ def export_modified_pdf(
                         and bool(props.get("replaced_by_asset_id"))
                     )
 
-                    if el.is_deleted or content_changed or bbox_changed or image_replaced:
-                        erase_rect = (
-                            pymupdf.Rect(orig_bbox[0], orig_bbox[1], orig_bbox[2], orig_bbox[3])
-                            if isinstance(orig_bbox, list) and len(orig_bbox) == 4
-                            else rect
-                        )
-                        bg_rgb = (
-                            _hex_to_rgb01(props.get("background_color"))
-                            if props.get("background_color")
-                            else _sample_background_rgb01(pdf_page, erase_rect)
-                        )
-                        mode = props.get("replacement_mode", "redact_and_insert")
+                    if el.is_deleted and props.get("merged_into"):
+                        # Handled by the primary merged paragraph element
+                        continue
 
-                        if (
-                            el.source_type == "ocr"
-                            or mode == "overlay_cover"
-                            or el.element_type == "image"
-                        ):
-                            overlay_masks.append((erase_rect, bg_rgb))
+                    if el.is_deleted or content_changed or bbox_changed or image_replaced:
+                        raw_redact_rects = meta.get("redact_rects")
+                        if isinstance(raw_redact_rects, list) and len(raw_redact_rects) > 0:
+                            erase_rects = [
+                                pymupdf.Rect(r[0], r[1], r[2], r[3])
+                                for r in raw_redact_rects
+                                if isinstance(r, list) and len(r) == 4
+                            ]
+                        elif isinstance(orig_bbox, list) and len(orig_bbox) == 4:
+                            erase_rects = [
+                                pymupdf.Rect(orig_bbox[0], orig_bbox[1], orig_bbox[2], orig_bbox[3])
+                            ]
                         else:
-                            redact_targets.append((erase_rect, bg_rgb))
+                            erase_rects = [rect]
+
+                        mode = props.get("replacement_mode", "redact_and_insert")
+                        for erase_rect in erase_rects:
+                            bg_rgb = (
+                                _hex_to_rgb01(props.get("background_color"))
+                                if props.get("background_color")
+                                else _sample_background_rgb01(pdf_page, erase_rect)
+                            )
+                            if (
+                                el.source_type == "ocr"
+                                or mode == "overlay_cover"
+                                or el.element_type == "image"
+                            ):
+                                overlay_masks.append((erase_rect, bg_rgb))
+                            else:
+                                redact_targets.append((erase_rect, bg_rgb))
 
                     if not el.is_deleted:
                         if el.element_type == "text" and (content_changed or bbox_changed):

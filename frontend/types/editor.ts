@@ -21,6 +21,7 @@ export interface ElementProperties {
   stroke?: string;
   stroke_width?: number;
   shape_kind?: "rect" | "circle" | "line" | "border";
+  merged_into?: string;
 }
 
 export interface EditorElement {

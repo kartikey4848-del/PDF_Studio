@@ -18,6 +18,8 @@ interface EditorState {
   activePage: number;
   zoom: number;
   selectedElementId: string | null;
+  selectedElementIds: string[];
+  multiSelectMode: boolean;
   pages: StructurePage[];
   elements: Record<string, EditorElement>;
   assets: AssetItem[];
@@ -39,11 +41,17 @@ interface EditorState {
 
   initializeDocument: (documentId: string) => Promise<void>;
   refreshStructure: () => Promise<void>;
+  reanalyzeParagraphs: () => Promise<void>;
   setActivePage: (pageNumber: number) => void;
   setZoom: (zoom: number) => void;
   setActiveTab: (tab: SidebarTab) => void;
   setPreviewMode: (preview: boolean) => void;
-  selectElement: (elementId: string | null) => void;
+  setMultiSelectMode: (enabled: boolean) => void;
+  selectElement: (
+    elementId: string | null,
+    opts?: { shift?: boolean; toggle?: boolean }
+  ) => void;
+  mergeSelectedTextElements: () => string | null;
 
   executeCommand: (
     type: EditorCommandType,
@@ -99,6 +107,7 @@ function toOperationPayload(
     source_type: target.source_type,
     content: target.content,
     bbox: target.bbox,
+    original_metadata: target.original_metadata,
     properties: target.properties as Record<string, unknown>,
     z_index: target.z_index,
     is_deleted: Boolean(target.is_deleted),
@@ -126,6 +135,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   activePage: 1,
   zoom: 1.05,
   selectedElementId: null,
+  selectedElementIds: [],
+  multiSelectMode: false,
   pages: [],
   elements: {},
   assets: [],
@@ -184,6 +195,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         assets,
         assetUrls,
         activePage: 1,
+        selectedElementId: null,
+        selectedElementIds: [],
+        multiSelectMode: false,
         isLoadingStructure: false,
       });
     } catch (err) {
@@ -201,12 +215,173 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ ...hydrateFromStructure(structure) });
   },
 
+  reanalyzeParagraphs: async () => {
+    const docId = get().documentId;
+    if (!docId) return;
+    set({ isLoadingStructure: true, error: null });
+    try {
+      const structure = await structureApi.analyze(docId, true);
+      set({
+        ...hydrateFromStructure(structure),
+        selectedElementId: null,
+        selectedElementIds: [],
+        isLoadingStructure: false,
+      });
+    } catch (err) {
+      set({
+        isLoadingStructure: false,
+        error: err instanceof Error ? err.message : "Failed to re-extract paragraphs",
+      });
+    }
+  },
+
   setActivePage: (pageNumber) => set({ activePage: pageNumber }),
   setZoom: (zoom) => set({ zoom: Math.max(0.4, Math.min(2.5, zoom)) }),
   setActiveTab: (activeTab) => set({ activeTab }),
   setPreviewMode: (previewMode) =>
-    set({ previewMode, selectedElementId: previewMode ? null : get().selectedElementId }),
-  selectElement: (selectedElementId) => set({ selectedElementId }),
+    set({
+      previewMode,
+      selectedElementId: previewMode ? null : get().selectedElementId,
+      selectedElementIds: previewMode ? [] : get().selectedElementIds,
+    }),
+  setMultiSelectMode: (multiSelectMode) => set({ multiSelectMode }),
+  selectElement: (elementId, opts) => {
+    if (!elementId) {
+      set({ selectedElementId: null, selectedElementIds: [] });
+      return;
+    }
+
+    const state = get();
+    const clicked = state.elements[elementId];
+    if (!clicked) return;
+
+    const isToggle = Boolean(opts?.toggle) || state.multiSelectMode;
+    const isShift = Boolean(opts?.shift);
+
+    if (isShift && state.selectedElementId && state.elements[state.selectedElementId]) {
+      const anchor = state.elements[state.selectedElementId];
+      if (anchor.page_number === clicked.page_number) {
+        const pageTexts = Object.values(state.elements)
+          .filter(
+            (e) =>
+              !e.is_deleted &&
+              e.page_number === clicked.page_number &&
+              e.element_type === "text"
+          )
+          .sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0]);
+        const idxA = pageTexts.findIndex((e) => e.id === anchor.id);
+        const idxB = pageTexts.findIndex((e) => e.id === clicked.id);
+        if (idxA !== -1 && idxB !== -1) {
+          const [start, end] = idxA <= idxB ? [idxA, idxB] : [idxB, idxA];
+          const rangeIds = pageTexts.slice(start, end + 1).map((e) => e.id);
+          set({ selectedElementId: elementId, selectedElementIds: rangeIds });
+          return;
+        }
+      }
+    }
+
+    if (isToggle) {
+      const exists = state.selectedElementIds.includes(elementId);
+      const nextIds = exists
+        ? state.selectedElementIds.filter((id) => id !== elementId)
+        : [...state.selectedElementIds, elementId];
+      set({
+        selectedElementId: nextIds[nextIds.length - 1] ?? null,
+        selectedElementIds: nextIds,
+      });
+      return;
+    }
+
+    set({ selectedElementId: elementId, selectedElementIds: [elementId] });
+  },
+
+  mergeSelectedTextElements: () => {
+    const state = get();
+    const candidates = state.selectedElementIds
+      .map((id) => state.elements[id])
+      .filter(
+        (el): el is EditorElement =>
+          Boolean(el) && !el.is_deleted && el.element_type === "text"
+      )
+      .sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0]);
+
+    if (candidates.length < 2) return null;
+
+    const targetPage = candidates[0].page_number;
+    const samePage = candidates.filter((c) => c.page_number === targetPage);
+    if (samePage.length < 2) return null;
+
+    const primary = structuredClone(samePage[0]);
+    const rest = samePage.slice(1);
+
+    const combinedText = samePage
+      .map((c) => (c.content || "").trim())
+      .filter(Boolean)
+      .join(" ");
+
+    const unionBbox: [number, number, number, number] = [
+      Math.min(...samePage.map((c) => c.bbox[0])),
+      Math.min(...samePage.map((c) => c.bbox[1])),
+      Math.max(...samePage.map((c) => c.bbox[2])),
+      Math.max(...samePage.map((c) => c.bbox[3])),
+    ];
+
+    const redactRects: [number, number, number, number][] = [];
+    for (const item of samePage) {
+      const existingRects = item.original_metadata?.redact_rects;
+      if (Array.isArray(existingRects) && existingRects.length > 0) {
+        for (const r of existingRects) {
+          if (Array.isArray(r) && r.length === 4) {
+            redactRects.push(r as [number, number, number, number]);
+          }
+        }
+      } else {
+        redactRects.push(item.bbox);
+      }
+    }
+
+    const updatedPrimary: EditorElement = {
+      ...primary,
+      content: combinedText,
+      bbox: unionBbox,
+      original_metadata: {
+        ...(primary.original_metadata || {}),
+        content: combinedText,
+        bbox: unionBbox,
+        redact_rects: redactRects,
+        editable: true,
+      },
+    };
+
+    const nextElements = { ...state.elements, [primary.id]: updatedPrimary };
+    const nextOps: OperationPayload[] = [
+      ...state.pendingOperations,
+      toOperationPayload("REPLACE_TEXT", updatedPrimary),
+    ];
+
+    for (const sec of rest) {
+      const deletedSec: EditorElement = {
+        ...structuredClone(sec),
+        is_deleted: true,
+        properties: {
+          ...sec.properties,
+          merged_into: primary.id,
+        },
+      };
+      nextElements[sec.id] = deletedSec;
+      nextOps.push(toOperationPayload("DELETE_ELEMENT", deletedSec));
+    }
+
+    set({
+      elements: nextElements,
+      pendingOperations: nextOps,
+      selectedElementId: primary.id,
+      selectedElementIds: [primary.id],
+      multiSelectMode: false,
+      isDirty: true,
+    });
+    return primary.id;
+  },
 
   executeCommand: (type, elementId, after, beforeOverride) => {
     const state = get();

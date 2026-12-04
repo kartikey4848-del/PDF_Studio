@@ -49,7 +49,7 @@ export function clampBboxToPage(
 }
 
 /**
- * Estimates whether replacement text will overflow a single-line PDF bounding box.
+ * Estimates whether replacement text will overflow a single-line or multi-line PDF bounding box.
  */
 export function estimateTextOverflow(
   text: string,
@@ -58,7 +58,10 @@ export function estimateTextOverflow(
 ): boolean {
   if (!text) return false;
   const boxWidth = Math.max(1, bbox[2] - bbox[0]);
-  const avgCharWidth = fontSize * 0.54;
-  const estimatedWidth = text.length * avgCharWidth;
-  return estimatedWidth > boxWidth * 1.15;
+  const boxHeight = Math.max(1, bbox[3] - bbox[1]);
+  const avgCharWidth = fontSize * 0.52;
+  const charsPerLine = Math.max(1, boxWidth / avgCharWidth);
+  const linesAvailable = Math.max(1, Math.floor(boxHeight / (fontSize * 1.15)));
+  const totalCapacity = charsPerLine * linesAvailable;
+  return text.length > totalCapacity * 1.15;
 }

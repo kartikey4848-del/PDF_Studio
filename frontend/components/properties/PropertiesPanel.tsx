@@ -22,6 +22,8 @@ import { estimateTextOverflow } from "@/utils/coordinates";
 
 interface PropertiesPanelProps {
   element: EditorElement | null;
+  selectedCount?: number;
+  onMergeSelected?: () => void;
   onChange: (
     elementId: string,
     updated: EditorElement,
@@ -43,6 +45,8 @@ const FONT_OPTIONS = [
 
 export function PropertiesPanel({
   element,
+  selectedCount = 0,
+  onMergeSelected,
   onChange,
   onDelete,
   onDuplicate,
@@ -50,6 +54,25 @@ export function PropertiesPanel({
   onSendBackward,
 }: PropertiesPanelProps) {
   const [lockAspectRatio, setLockAspectRatio] = useState(true);
+
+  if (selectedCount > 1 && onMergeSelected) {
+    return (
+      <div className="space-y-4 p-4 text-sm">
+        <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+          <p className="font-semibold text-blue-950">
+            {selectedCount} text lines selected
+          </p>
+          <p className="mt-1 text-xs text-blue-800">
+            Merge these lines into a single editable paragraph block so you can
+            rewrite the entire section at once.
+          </p>
+          <Button className="mt-3 w-full" size="sm" onClick={onMergeSelected}>
+            Merge &amp; Edit as Paragraph
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (!element || element.is_deleted) {
     return (
@@ -174,7 +197,7 @@ export function PropertiesPanel({
             </Label>
             <textarea
               id="prop-text-content"
-              rows={3}
+              rows={5}
               value={element.content || ""}
               onChange={(e) =>
                 onChange(
