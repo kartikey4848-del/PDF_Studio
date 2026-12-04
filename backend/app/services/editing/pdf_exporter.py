@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 import io
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from PIL import Image
 import pymupdf
@@ -10,6 +10,13 @@ from app.models.document import Document
 from app.models.document_element import DocumentElement
 from app.models.document_page import DocumentPage
 from app.models.editing_operation import EditingOperation
+from app.services.editing.layout_engine import (
+    WrappedLine,
+    compute_column_reflow,
+    map_pymupdf_font,
+    normalize_runs,
+    wrap_runs_to_width,
+)
 from app.services.storage.base import StorageBackend
 
 
@@ -40,47 +47,8 @@ def _hex_to_rgb01(hex_color: str | None) -> Tuple[float, float, float]:
         return (0.0, 0.0, 0.0)
 
 
-def _map_pymupdf_font(
-    font_family: str | None,
-    bold: bool = False,
-    italic: bool = False,
-) -> str:
-    f = (font_family or "Helvetica").lower()
-    if "times" in f:
-        if bold and italic:
-            return "tibi"
-        if bold:
-            return "tibo"
-        if italic:
-            return "tiit"
-        return "tiro"
-    if "courier" in f:
-        if bold and italic:
-            return "cobi"
-        if bold:
-            return "cobo"
-        if italic:
-            return "coit"
-        return "cour"
-    if bold and italic:
-        return "hebi"
-    if bold:
-        return "hebo"
-    if italic:
-        return "heit"
-    return "helv"
-
-
-def _map_align(align: str | None) -> int:
-    if align == "center":
-        return pymupdf.TEXT_ALIGN_CENTER
-    if align == "right":
-        return pymupdf.TEXT_ALIGN_RIGHT
-    return pymupdf.TEXT_ALIGN_LEFT
-
-
 def _sample_background_rgb01(page: pymupdf.Page, rect: pymupdf.Rect) -> Tuple[float, float, float]:
-    """Sample top-left corner pixel around a region to match scanned/colored backgrounds."""
+    """Sample corner pixel around a region to match scanned/colored backgrounds."""
     try:
         clip = pymupdf.Rect(
             max(0, rect.x0 - 2),
@@ -143,6 +111,84 @@ def _build_page_plan(
     return plan
 
 
+def _draw_rich_wrapped_lines(
+    pdf_page: pymupdf.Page,
+    rect: pymupdf.Rect,
+    lines: List[WrappedLine],
+    align: str,
+    line_spacing: float,
+) -> None:
+    """Render styled runs line-by-line preserving bold, italic, underline, color, and alignment."""
+    cursor_y = rect.y0
+    box_w = max(10.0, rect.width)
+
+    for ln in lines:
+        sz = ln.max_font_size if ln.tokens else 12.0
+        line_h = float(sz) * max(1.0, float(line_spacing))
+        baseline_y = cursor_y + sz * 0.85
+
+        if not ln.tokens:
+            cursor_y += line_h
+            continue
+
+        space_tokens = [t for t in ln.tokens if t.is_space]
+        extra_space = max(0.0, box_w - ln.width)
+        justify_extra_per_space = (
+            extra_space / len(space_tokens)
+            if align == "justify" and not ln.hard_break_after and len(space_tokens) > 0 and extra_space < box_w * 0.45
+            else 0.0
+        )
+
+        if align == "center":
+            cursor_x = rect.x0 + extra_space / 2.0
+        elif align == "right":
+            cursor_x = rect.x0 + extra_space
+        else:
+            cursor_x = rect.x0
+
+        for tok in ln.tokens:
+            if tok.is_space:
+                cursor_x += tok.width + justify_extra_per_space
+                continue
+
+            rgb = _hex_to_rgb01(tok.color)
+            pdf_page.insert_text(
+                pymupdf.Point(cursor_x, baseline_y),
+                tok.text,
+                fontsize=tok.font_size,
+                fontname=tok.font_code,
+                color=rgb,
+            )
+            if tok.underline:
+                ul_y = baseline_y + max(1.0, tok.font_size * 0.12)
+                pdf_page.draw_line(
+                    pymupdf.Point(cursor_x, ul_y),
+                    pymupdf.Point(cursor_x + tok.width, ul_y),
+                    color=rgb,
+                    width=max(0.5, tok.font_size * 0.06),
+                )
+            cursor_x += tok.width
+
+        cursor_y += line_h
+
+
+def _collect_erase_rects(el: DocumentElement, fallback_rect: pymupdf.Rect) -> List[pymupdf.Rect]:
+    meta = el.original_metadata or {}
+    raw_redact_rects = meta.get("redact_rects")
+    orig_bbox = meta.get("bbox")
+    if isinstance(raw_redact_rects, list) and len(raw_redact_rects) > 0:
+        rects = [
+            pymupdf.Rect(r[0], r[1], r[2], r[3])
+            for r in raw_redact_rects
+            if isinstance(r, list) and len(r) == 4
+        ]
+        if rects:
+            return rects
+    if isinstance(orig_bbox, list) and len(orig_bbox) == 4:
+        return [pymupdf.Rect(orig_bbox[0], orig_bbox[1], orig_bbox[2], orig_bbox[3])]
+    return [fallback_rect]
+
+
 def export_modified_pdf(
     document: Document,
     pages: List[DocumentPage],
@@ -191,7 +237,47 @@ def export_modified_pdf(
                 key=lambda e: e.z_index,
             )
 
-            # 1. Determine which original elements need redaction vs background cover
+            # Precompute wrapped heights for modified/new text elements & column reflow
+            wrapped_cache: Dict[str, Tuple[List[WrappedLine], float, str, float]] = {}
+            expanded_heights: Dict[str, float] = {}
+
+            for el in page_els:
+                if el.is_deleted or el.element_type not in {"text", "signature"}:
+                    continue
+                props = el.properties or {}
+                meta = el.original_metadata or {}
+                bbox = el.bounding_box or [0, 0, 100, 30]
+                box_w = max(10.0, float(bbox[2]) - float(bbox[0]))
+                orig_h = max(1.0, float(bbox[3]) - float(bbox[1]))
+
+                content = el.current_content or ""
+                is_orig = el.source_type in {"original", "ocr"}
+                orig_content = meta.get("content")
+                orig_bbox = meta.get("bbox")
+                bbox_changed = (
+                    isinstance(orig_bbox, list)
+                    and len(orig_bbox) == 4
+                    and any(abs(float(bbox[i]) - float(orig_bbox[i])) > 1.0 for i in range(4))
+                )
+                content_changed = orig_content is not None and content != orig_content
+                runs = normalize_runs(content, props)
+                line_spacing = float(props.get("line_spacing") or meta.get("line_spacing") or 1.2)
+                align = str(props.get("align") or meta.get("align") or "left")
+
+                if not is_orig or content_changed or bbox_changed:
+                    lines, wrapped_h = wrap_runs_to_width(runs, box_w, line_spacing=line_spacing)
+                    wrapped_cache[el.id] = (lines, wrapped_h, align, line_spacing)
+                    expanded_heights[el.id] = max(orig_h, wrapped_h)
+                else:
+                    expanded_heights[el.id] = orig_h
+
+            shifts, reflow_warnings = compute_column_reflow(
+                page_els, expanded_heights, float(pdf_page.rect.height)
+            )
+            for w in reflow_warnings:
+                warnings.append(f"Page {page_num}: {w}")
+
+            # 1. Classify redactions, overlay masks, shifted elements, images, and shapes
             redact_targets: List[Tuple[pymupdf.Rect, Tuple[float, float, float]]] = []
             overlay_masks: List[Tuple[pymupdf.Rect, Tuple[float, float, float]]] = []
             text_to_insert: List[DocumentElement] = []
@@ -205,6 +291,9 @@ def export_modified_pdf(
                 meta = el.original_metadata or {}
 
                 if el.source_type in {"original", "ocr"}:
+                    if el.is_deleted and props.get("merged_into"):
+                        continue
+
                     orig_content = meta.get("content")
                     orig_bbox = meta.get("bbox")
                     bbox_changed = (
@@ -221,32 +310,24 @@ def export_modified_pdf(
                         el.element_type == "image"
                         and bool(props.get("replaced_by_asset_id"))
                     )
+                    was_shifted = shifts.get(el.id, 0.0) > 1.0
 
-                    if el.is_deleted and props.get("merged_into"):
-                        # Handled by the primary merged paragraph element
-                        continue
-
-                    if el.is_deleted or content_changed or bbox_changed or image_replaced:
-                        raw_redact_rects = meta.get("redact_rects")
-                        if isinstance(raw_redact_rects, list) and len(raw_redact_rects) > 0:
-                            erase_rects = [
-                                pymupdf.Rect(r[0], r[1], r[2], r[3])
-                                for r in raw_redact_rects
-                                if isinstance(r, list) and len(r) == 4
-                            ]
-                        elif isinstance(orig_bbox, list) and len(orig_bbox) == 4:
-                            erase_rects = [
-                                pymupdf.Rect(orig_bbox[0], orig_bbox[1], orig_bbox[2], orig_bbox[3])
-                            ]
-                        else:
-                            erase_rects = [rect]
-
+                    if el.is_deleted or content_changed or bbox_changed or image_replaced or was_shifted:
+                        erase_rects = _collect_erase_rects(el, rect)
                         mode = props.get("replacement_mode", "redact_and_insert")
                         for erase_rect in erase_rects:
+                            # Inset vertically slightly on multi-line blocks so neighboring lines are untouched
+                            inset = min(0.35, erase_rect.height * 0.05) if erase_rect.height > 6.0 else 0.0
+                            safe_erase = pymupdf.Rect(
+                                erase_rect.x0,
+                                erase_rect.y0 + inset,
+                                erase_rect.x1,
+                                erase_rect.y1 - inset,
+                            )
                             bg_rgb = (
                                 _hex_to_rgb01(props.get("background_color"))
                                 if props.get("background_color")
-                                else _sample_background_rgb01(pdf_page, erase_rect)
+                                else _sample_background_rgb01(pdf_page, safe_erase)
                             )
                             if (
                                 el.source_type == "ocr"
@@ -255,10 +336,18 @@ def export_modified_pdf(
                             ):
                                 overlay_masks.append((erase_rect, bg_rgb))
                             else:
-                                redact_targets.append((erase_rect, bg_rgb))
+                                redact_targets.append((safe_erase, bg_rgb))
 
                     if not el.is_deleted:
-                        if el.element_type == "text" and (content_changed or bbox_changed):
+                        if el.element_type == "text" and (content_changed or bbox_changed or was_shifted):
+                            if el.id not in wrapped_cache:
+                                runs = normalize_runs(el.current_content or "", props)
+                                line_spacing = float(props.get("line_spacing") or meta.get("line_spacing") or 1.2)
+                                align = str(props.get("align") or meta.get("align") or "left")
+                                lines, wrapped_h = wrap_runs_to_width(
+                                    runs, max(10.0, rect.width), line_spacing=line_spacing
+                                )
+                                wrapped_cache[el.id] = (lines, wrapped_h, align, line_spacing)
                             text_to_insert.append(el)
                         elif image_replaced:
                             images_to_insert.append(el)
@@ -342,11 +431,17 @@ def export_modified_pdf(
                         keep_proportion=False,
                     )
 
-            # 6. Insert replacement text, newly added text, and signature blocks
+            # 6. Insert replacement text, shifted paragraphs, newly added text, and signature blocks
             for el in text_to_insert:
                 props = el.properties or {}
                 bbox = el.bounding_box
-                rect = pymupdf.Rect(bbox[0], bbox[1], bbox[2], bbox[3])
+                shift_y = shifts.get(el.id, 0.0)
+                rect = pymupdf.Rect(
+                    bbox[0],
+                    bbox[1] + shift_y,
+                    bbox[2],
+                    bbox[3] + shift_y,
+                )
                 content = el.current_content or ""
                 if not content.strip():
                     continue
@@ -359,55 +454,24 @@ def export_modified_pdf(
                         width=1.0,
                     )
 
-                font_code = _map_pymupdf_font(
-                    props.get("font_family"),
-                    bool(props.get("bold")),
-                    bool(props.get("italic")),
-                )
-                font_size = float(props.get("font_size", 12.0))
-                color_rgb = _hex_to_rgb01(props.get("color", "#000000"))
-                align = _map_align(props.get("align"))
+                cached = wrapped_cache.get(el.id)
+                if cached:
+                    lines, wrapped_h, align, line_spacing = cached
+                else:
+                    runs = normalize_runs(content, props)
+                    line_spacing = float(props.get("line_spacing", 1.2))
+                    align = str(props.get("align", "left"))
+                    lines, wrapped_h = wrap_runs_to_width(
+                        runs, max(10.0, rect.width), line_spacing=line_spacing
+                    )
 
-                # Slightly expand vertical allowance for single-line replacements so descenders fit cleanly
-                insert_rect = pymupdf.Rect(rect.x0, rect.y0 - 1, rect.x1 + 2, rect.y1 + 4)
-                rc = pdf_page.insert_textbox(
-                    insert_rect,
-                    content,
-                    fontsize=font_size,
-                    fontname=font_code,
-                    color=color_rgb,
-                    align=align,
+                render_rect = pymupdf.Rect(
+                    rect.x0,
+                    rect.y0,
+                    rect.x1,
+                    max(rect.y1, rect.y0 + wrapped_h),
                 )
-                # If text overflows rect (rc < 0), retry with scaled-down font size and record warning
-                if rc < 0:
-                    fitted = False
-                    for scale_factor in (0.85, 0.72, 0.6):
-                        rc2 = pdf_page.insert_textbox(
-                            insert_rect,
-                            content,
-                            fontsize=max(6.0, font_size * scale_factor),
-                            fontname=font_code,
-                            color=color_rgb,
-                            align=align,
-                        )
-                        if rc2 >= 0:
-                            fitted = True
-                            warnings.append(
-                                f"Page {page_num}: '{content[:28]}...' was scaled slightly to fit its bounding box."
-                            )
-                            break
-                    if not fitted:
-                        # Fallback single-point insertion at baseline so text is never dropped silently
-                        pdf_page.insert_text(
-                            pymupdf.Point(rect.x0, rect.y0 + font_size),
-                            content,
-                            fontsize=max(6.0, font_size * 0.75),
-                            fontname=font_code,
-                            color=color_rgb,
-                        )
-                        warnings.append(
-                            f"Page {page_num}: '{content[:28]}...' exceeded box height and used unconstrained baseline insertion."
-                        )
+                _draw_rich_wrapped_lines(pdf_page, render_rect, lines, align, line_spacing)
 
         exported_bytes = out_doc.tobytes(garbage=4, deflate=True)
     except Exception as exc:
@@ -416,7 +480,6 @@ def export_modified_pdf(
         out_doc.close()
         orig_doc.close()
 
-    # Transactional verification: ensure the exported PDF opens cleanly and has valid pages
     try:
         verify_doc = pymupdf.open(stream=exported_bytes, filetype="pdf")
         if verify_doc.page_count <= 0:

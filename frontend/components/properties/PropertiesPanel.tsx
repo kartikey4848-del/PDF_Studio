@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   AlertTriangle,
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   ArrowDown,
@@ -12,13 +13,15 @@ import {
   Copy,
   Italic,
   Trash2,
+  Underline,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { EditorCommandType, EditorElement } from "@/types/editor";
+import { EditorCommandType, EditorElement, TextRun } from "@/types/editor";
 import { estimateTextOverflow } from "@/utils/coordinates";
+import { applyPatchToRuns, normalizeRuns } from "@/utils/layoutEngine";
 
 interface PropertiesPanelProps {
   element: EditorElement | null;
@@ -113,11 +116,26 @@ export function PropertiesPanel({
     patchProps: Record<string, unknown>,
     cmd: EditorCommandType = "UPDATE_TEXT"
   ) => {
+    const nextProps = { ...element.properties, ...patchProps };
+    const runKeys = ["bold", "italic", "underline", "color", "font_family", "font_size"] as const;
+    const runPatch: Partial<TextRun> = {};
+    let hasRunPatch = false;
+    for (const k of runKeys) {
+      if (k in patchProps) {
+        (runPatch as Record<string, unknown>)[k] = patchProps[k];
+        hasRunPatch = true;
+      }
+    }
+    if (hasRunPatch && (element.element_type === "text" || element.element_type === "signature")) {
+      const currRuns = normalizeRuns(element.content, element.properties);
+      nextProps.runs = applyPatchToRuns(currRuns, runPatch);
+    }
+
     onChange(
       element.id,
       {
         ...structuredClone(element),
-        properties: { ...element.properties, ...patchProps },
+        properties: nextProps,
       },
       cmd
     );
@@ -199,13 +217,30 @@ export function PropertiesPanel({
               id="prop-text-content"
               rows={5}
               value={element.content || ""}
-              onChange={(e) =>
+              onChange={(e) => {
+                const val = e.target.value;
+                const nextEl = structuredClone(element);
+                nextEl.content = val;
+                nextEl.properties = {
+                  ...nextEl.properties,
+                  runs: [
+                    {
+                      text: val,
+                      bold: Boolean(nextEl.properties.bold),
+                      italic: Boolean(nextEl.properties.italic),
+                      underline: Boolean(nextEl.properties.underline),
+                      color: nextEl.properties.color || "#000000",
+                      font_family: nextEl.properties.font_family || "Helvetica",
+                      font_size: nextEl.properties.font_size || 12,
+                    },
+                  ],
+                };
                 onChange(
                   element.id,
-                  { ...structuredClone(element), content: e.target.value },
+                  nextEl,
                   isOriginal ? "REPLACE_TEXT" : "UPDATE_TEXT"
-                )
-              }
+                );
+              }}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
           </div>
@@ -259,8 +294,8 @@ export function PropertiesPanel({
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
                 size="icon"
@@ -280,6 +315,16 @@ export function PropertiesPanel({
                 aria-label="Italic"
               >
                 <Italic className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant={element.properties.underline ? "secondary" : "outline"}
+                className="h-8 w-8"
+                onClick={() => updateProps({ underline: !element.properties.underline })}
+                aria-label="Underline"
+              >
+                <Underline className="h-3.5 w-3.5" />
               </Button>
               <Button
                 type="button"
@@ -311,6 +356,16 @@ export function PropertiesPanel({
               >
                 <AlignRight className="h-3.5 w-3.5" />
               </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant={element.properties.align === "justify" ? "secondary" : "outline"}
+                className="h-8 w-8"
+                onClick={() => updateProps({ align: "justify" })}
+                aria-label="Justify"
+              >
+                <AlignJustify className="h-3.5 w-3.5" />
+              </Button>
             </div>
 
             <input
@@ -319,6 +374,22 @@ export function PropertiesPanel({
               value={element.properties.color || "#000000"}
               onChange={(e) => updateProps({ color: e.target.value })}
               className="h-8 w-9 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <Label htmlFor="prop-line-spacing">Line Spacing</Label>
+            <Input
+              id="prop-line-spacing"
+              type="number"
+              min={1}
+              max={2.5}
+              step={0.05}
+              value={element.properties.line_spacing || 1.2}
+              onChange={(e) =>
+                updateProps({ line_spacing: Math.max(1, Number(e.target.value) || 1.2) })
+              }
+              className="h-9 text-xs"
             />
           </div>
 

@@ -98,4 +98,45 @@ describe("editorStore undo/redo and copy/paste", () => {
     expect(merged.bbox).toEqual([50, 100, 300, 130]);
     expect(useEditorStore.getState().elements["l2"].is_deleted).toBe(true);
   });
+
+  it("commits inline Word-like paragraph edits with undo and redo", () => {
+    useEditorStore.setState({
+      elements: {
+        p1: {
+          id: "p1",
+          page_id: "p1",
+          page_number: 1,
+          element_type: "text",
+          source_type: "original",
+          content: "Original summary paragraph.",
+          bbox: [50, 100, 400, 120],
+          original_metadata: { content: "Original summary paragraph.", bbox: [50, 100, 400, 120] },
+          properties: { font_size: 10 },
+          z_index: 1,
+          editable: true,
+        },
+      },
+    });
+
+    const store = useEditorStore.getState();
+    store.setEditingElement("p1", { x: 100, y: 110 });
+    expect(useEditorStore.getState().editingElementId).toBe("p1");
+
+    const updatedRuns = [
+      { text: "Updated ", bold: true, font_size: 10, color: "#000000" },
+      { text: "summary paragraph.", bold: false, font_size: 10, color: "#000000" },
+    ];
+    useEditorStore.getState().commitParagraphEdit("p1", updatedRuns, "Updated summary paragraph.", 28);
+    expect(useEditorStore.getState().editingElementId).toBeNull();
+    expect(useEditorStore.getState().elements["p1"].content).toBe("Updated summary paragraph.");
+    expect(useEditorStore.getState().elements["p1"].properties.runs).toEqual(updatedRuns);
+
+    // Undo restores original content
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().elements["p1"].content).toBe("Original summary paragraph.");
+
+    // Redo restores updated content + runs
+    useEditorStore.getState().redo();
+    expect(useEditorStore.getState().elements["p1"].content).toBe("Updated summary paragraph.");
+  });
 });

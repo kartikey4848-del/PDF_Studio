@@ -9,7 +9,9 @@ import {
   EditorCommandType,
   EditorElement,
   StructurePage,
+  TextRun,
 } from "@/types/editor";
+import { normalizeRuns } from "@/utils/layoutEngine";
 
 export type SidebarTab = "pages" | "text" | "images" | "uploads" | "elements";
 
@@ -19,6 +21,9 @@ interface EditorState {
   zoom: number;
   selectedElementId: string | null;
   selectedElementIds: string[];
+  editingElementId: string | null;
+  editingClickPoint: { x: number; y: number } | null;
+  editingBeforeSnapshot: EditorElement | null;
   multiSelectMode: boolean;
   pages: StructurePage[];
   elements: Record<string, EditorElement>;
@@ -47,6 +52,22 @@ interface EditorState {
   setActiveTab: (tab: SidebarTab) => void;
   setPreviewMode: (preview: boolean) => void;
   setMultiSelectMode: (enabled: boolean) => void;
+  setEditingElement: (
+    elementId: string | null,
+    clickPoint?: { x: number; y: number } | null
+  ) => void;
+  updateLiveParagraph: (
+    elementId: string,
+    runs: TextRun[],
+    plainText: string,
+    measuredHeightPts: number
+  ) => void;
+  commitParagraphEdit: (
+    elementId: string,
+    runs: TextRun[],
+    plainText: string,
+    measuredHeightPts: number
+  ) => void;
   selectElement: (
     elementId: string | null,
     opts?: { shift?: boolean; toggle?: boolean }
@@ -136,6 +157,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   zoom: 1.05,
   selectedElementId: null,
   selectedElementIds: [],
+  editingElementId: null,
+  editingClickPoint: null,
+  editingBeforeSnapshot: null,
   multiSelectMode: false,
   pages: [],
   elements: {},
@@ -241,10 +265,87 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setPreviewMode: (previewMode) =>
     set({
       previewMode,
+      editingElementId: null,
+      editingClickPoint: null,
+      editingBeforeSnapshot: null,
       selectedElementId: previewMode ? null : get().selectedElementId,
       selectedElementIds: previewMode ? [] : get().selectedElementIds,
     }),
   setMultiSelectMode: (multiSelectMode) => set({ multiSelectMode }),
+  setEditingElement: (elementId, clickPoint = null) => {
+    if (!elementId) {
+      set({
+        editingElementId: null,
+        editingClickPoint: null,
+        editingBeforeSnapshot: null,
+      });
+      return;
+    }
+    const target = get().elements[elementId];
+    if (!target || target.is_deleted || target.element_type !== "text") return;
+    set({
+      editingElementId: elementId,
+      editingClickPoint: clickPoint,
+      editingBeforeSnapshot: structuredClone(target),
+      selectedElementId: elementId,
+      selectedElementIds: [elementId],
+    });
+  },
+  updateLiveParagraph: (elementId, runs, plainText, measuredHeightPts) => {
+    const curr = get().elements[elementId];
+    if (!curr) return;
+    const updated: EditorElement = {
+      ...structuredClone(curr),
+      content: plainText,
+      properties: {
+        ...curr.properties,
+        runs,
+        measured_height: measuredHeightPts,
+      },
+    };
+    set((state) => ({
+      elements: { ...state.elements, [elementId]: updated },
+      isDirty: true,
+    }));
+  },
+  commitParagraphEdit: (elementId, runs, plainText, measuredHeightPts) => {
+    const state = get();
+    const curr = state.elements[elementId];
+    const snapshot = state.editingBeforeSnapshot;
+    if (!curr) {
+      set({ editingElementId: null, editingClickPoint: null, editingBeforeSnapshot: null });
+      return;
+    }
+
+    const updated: EditorElement = {
+      ...structuredClone(curr),
+      content: plainText,
+      properties: {
+        ...curr.properties,
+        runs,
+        measured_height: measuredHeightPts,
+      },
+    };
+
+    const changed =
+      !snapshot ||
+      snapshot.content !== updated.content ||
+      JSON.stringify(snapshot.properties.runs || []) !== JSON.stringify(runs);
+
+    set({
+      editingElementId: null,
+      editingClickPoint: null,
+      editingBeforeSnapshot: null,
+    });
+
+    if (changed) {
+      const cmdType: EditorCommandType =
+        curr.source_type === "original" || curr.source_type === "ocr"
+          ? "REPLACE_TEXT"
+          : "UPDATE_TEXT";
+      get().executeCommand(cmdType, elementId, updated, snapshot);
+    }
+  },
   selectElement: (elementId, opts) => {
     if (!elementId) {
       set({ selectedElementId: null, selectedElementIds: [] });
@@ -340,10 +441,34 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }
 
+    const combinedRuns: TextRun[] = [];
+    for (let i = 0; i < samePage.length; i++) {
+      const item = samePage[i];
+      if (i > 0) {
+        const lastRun = combinedRuns[combinedRuns.length - 1];
+        combinedRuns.push({
+          ...(lastRun || {
+            bold: Boolean(primary.properties.bold),
+            italic: Boolean(primary.properties.italic),
+            underline: Boolean(primary.properties.underline),
+            color: primary.properties.color || "#000000",
+            font_family: primary.properties.font_family || "Helvetica",
+            font_size: primary.properties.font_size || 12,
+          }),
+          text: " ",
+        });
+      }
+      combinedRuns.push(...normalizeRuns(item.content, item.properties));
+    }
+
     const updatedPrimary: EditorElement = {
       ...primary,
       content: combinedText,
       bbox: unionBbox,
+      properties: {
+        ...primary.properties,
+        runs: combinedRuns,
+      },
       original_metadata: {
         ...(primary.original_metadata || {}),
         content: combinedText,
@@ -553,11 +678,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       original_metadata: null,
       properties: {
         font_family: "Helvetica",
-        font_size: 16,
+        font_size: 14,
         color: "#0f172a",
         bold: false,
         italic: false,
+        underline: false,
         align: "left",
+        line_spacing: 1.25,
+        runs: [
+          {
+            text,
+            font_family: "Helvetica",
+            font_size: 14,
+            color: "#0f172a",
+            bold: false,
+            italic: false,
+            underline: false,
+          },
+        ],
         rotation: 0,
       },
       z_index: Object.keys(state.elements).length + 20,

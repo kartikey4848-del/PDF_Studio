@@ -1,6 +1,16 @@
 export type ElementType = "text" | "image" | "shape" | "line" | "rect" | "signature";
 export type SourceType = "original" | "ocr" | "uploaded" | "user_created";
 
+export interface TextRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  color?: string;
+  font_family?: string;
+  font_size?: number;
+}
+
 export interface ElementProperties {
   font_family?: string;
   original_font?: string;
@@ -8,7 +18,11 @@ export interface ElementProperties {
   color?: string;
   bold?: boolean;
   italic?: boolean;
-  align?: "left" | "center" | "right";
+  underline?: boolean;
+  align?: "left" | "center" | "right" | "justify";
+  line_spacing?: number;
+  measured_height?: number;
+  runs?: TextRun[];
   replacement_mode?: "redact_and_insert" | "overlay_cover";
   background_color?: string;
   font_warning?: string | null;

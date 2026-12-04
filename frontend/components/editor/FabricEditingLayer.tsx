@@ -20,10 +20,15 @@ interface FabricEditingLayerProps {
   elements: EditorElement[];
   assetUrls: Record<string, string>;
   selectedElementId: string | null;
+  editingElementId?: string | null;
   previewMode: boolean;
   onSelectElement: (
     elementId: string | null,
-    opts?: { shift?: boolean; toggle?: boolean }
+    opts?: { shift?: boolean; toggle?: boolean; clientX?: number; clientY?: number }
+  ) => void;
+  onStartInlineEdit?: (
+    elementId: string,
+    clickPoint?: { x: number; y: number }
   ) => void;
   onUpdateElement: (
     elementId: string,
@@ -60,8 +65,10 @@ export function FabricEditingLayer({
   elements,
   assetUrls,
   selectedElementId,
+  editingElementId = null,
   previewMode,
   onSelectElement,
+  onStartInlineEdit,
   onUpdateElement,
 }: FabricEditingLayerProps) {
   const canvasElRef = useRef<HTMLCanvasElement | null>(null);
@@ -74,6 +81,8 @@ export function FabricEditingLayer({
   scaleRef.current = scale;
   const onSelectRef = useRef(onSelectElement);
   onSelectRef.current = onSelectElement;
+  const onStartInlineEditRef = useRef(onStartInlineEdit);
+  onStartInlineEditRef.current = onStartInlineEdit;
   const onUpdateRef = useRef(onUpdateElement);
   onUpdateRef.current = onUpdateElement;
 
@@ -133,7 +142,24 @@ export function FabricEditingLayer({
       onSelectRef.current(hit ? hit.id : null, {
         shift: Boolean(ev?.shiftKey),
         toggle: Boolean(ev?.ctrlKey || ev?.metaKey),
+        clientX: ev?.clientX,
+        clientY: ev?.clientY,
       });
+    };
+
+    const handleDblClick = (opt: {
+      target?: FabricObject | null;
+      e?: MouseEvent | PointerEvent | TouchEvent;
+    }) => {
+      const obj = opt.target as TaggedFabricObject | undefined;
+      if (!obj?.dataElementId) return;
+      const existing = elementsRef.current.find((item) => item.id === obj.dataElementId);
+      if (!existing || existing.element_type !== "text") return;
+      const ev = opt.e as MouseEvent | undefined;
+      onStartInlineEditRef.current?.(
+        obj.dataElementId,
+        ev ? { x: ev.clientX, y: ev.clientY } : undefined
+      );
     };
 
     const handleModified = (opt: { target?: FabricObject }) => {
@@ -190,6 +216,7 @@ export function FabricEditingLayer({
     canvas.on("selection:created", handleSelection);
     canvas.on("selection:updated", handleSelection);
     canvas.on("mouse:down", handleMouseDown);
+    canvas.on("mouse:dblclick", handleDblClick);
     canvas.on("object:modified", handleModified);
     canvas.on("text:changed", handleTextChanged);
 
@@ -222,7 +249,7 @@ export function FabricEditingLayer({
         canvas.selection = !previewMode;
 
         const managed = elements
-          .filter(isFabricManaged)
+          .filter((el) => isFabricManaged(el) && el.id !== editingElementId)
           .sort((a, b) => a.z_index - b.z_index);
 
         for (const el of managed) {
@@ -332,7 +359,7 @@ export function FabricEditingLayer({
     return () => {
       cancelled = true;
     };
-  }, [elements, assetUrls, scale, selectedElementId, previewMode]);
+  }, [elements, assetUrls, scale, selectedElementId, editingElementId, previewMode]);
 
   return (
     <div

@@ -103,7 +103,8 @@ def test_scanned_ocr_endpoint_and_cover_export(client):
     dl = client.get(f"/api/v1/exports/{exp.json()['id']}/download", headers=headers)
     out = pymupdf.open(stream=dl.content, filetype="pdf")
     try:
-        assert "Signed Agreement 2026" in out[0].get_text()
+        normalized_text = " ".join(out[0].get_text().split())
+        assert "Signed Agreement 2026" in normalized_text
         # Background scanned image remains preserved
         assert len(out[0].get_images()) == 1
     finally:

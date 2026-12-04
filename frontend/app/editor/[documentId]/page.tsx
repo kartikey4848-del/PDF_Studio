@@ -24,6 +24,7 @@ import { documentsApi } from "@/services/documentsApi";
 import { exportsApi } from "@/services/exportsApi";
 import { useEditorStore } from "@/stores/editorStore";
 import { DocumentDetail } from "@/types/document";
+import { computePageReflow } from "@/utils/layoutEngine";
 
 export default function EditorPage() {
   const params = useParams<{ documentId: string }>();
@@ -44,6 +45,8 @@ export default function EditorPage() {
     zoom,
     selectedElementId,
     selectedElementIds,
+    editingElementId,
+    editingClickPoint,
     multiSelectMode,
     pages,
     elements,
@@ -67,6 +70,9 @@ export default function EditorPage() {
     setActiveTab,
     setPreviewMode,
     setMultiSelectMode,
+    setEditingElement,
+    updateLiveParagraph,
+    commitParagraphEdit,
     selectElement,
     mergeSelectedTextElements,
     executeCommand,
@@ -171,12 +177,19 @@ export default function EditorPage() {
   const elementsByPage = useMemo(() => {
     const map: Record<number, typeof elements[string][]> = {};
     for (const el of Object.values(elements)) {
-      if (el.is_deleted) continue;
+      if (el.is_deleted && !el.original_metadata) continue;
       if (!map[el.page_number]) map[el.page_number] = [];
       map[el.page_number].push(el);
     }
     return map;
   }, [elements]);
+
+  const activePageWarnings = useMemo(() => {
+    const pageInfo = pages.find((p) => p.page_number === activePage);
+    if (!pageInfo) return [];
+    const pageEls = elementsByPage[activePage] || [];
+    return computePageReflow(pageEls, pageInfo.height).warnings;
+  }, [pages, activePage, elementsByPage]);
 
   const selectedElement = selectedElementId ? elements[selectedElementId] ?? null : null;
 
@@ -281,6 +294,13 @@ export default function EditorPage() {
           >
             {isRunningOcr ? "Running OCR..." : "Run OCR"}
           </Button>
+        </div>
+      )}
+
+      {activePageWarnings.length > 0 && (
+        <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{activePageWarnings[0]}</span>
         </div>
       )}
 
@@ -408,15 +428,31 @@ export default function EditorPage() {
                 <>
                   <ExtractedTextOverlay
                     elements={pageEls}
+                    pageHeight={pageInfo?.height || 842}
                     scale={scale}
                     selectedElementId={previewMode ? null : selectedElementId}
                     selectedElementIds={previewMode ? [] : selectedElementIds}
+                    editingElementId={previewMode ? null : editingElementId}
+                    editingClickPoint={editingClickPoint}
                     onSelectElement={(id, opts) => {
                       selectElement(id, opts);
                       if (!multiSelectMode && !opts?.shift && !opts?.toggle) {
-                        setMobilePropsOpen(true);
+                        const targetEl = useEditorStore.getState().elements[id];
+                        if (targetEl?.element_type === "text") {
+                          setEditingElement(
+                            id,
+                            opts?.clientX !== undefined && opts?.clientY !== undefined
+                              ? { x: opts.clientX, y: opts.clientY }
+                              : null
+                          );
+                        } else {
+                          setMobilePropsOpen(true);
+                        }
                       }
                     }}
+                    onLiveParagraphChange={updateLiveParagraph}
+                    onCommitParagraphEdit={commitParagraphEdit}
+                    onCancelEdit={() => setEditingElement(null)}
                     showHitboxes={!previewMode}
                   />
                   <FabricEditingLayer
@@ -427,13 +463,28 @@ export default function EditorPage() {
                     elements={pageEls}
                     assetUrls={assetUrls}
                     selectedElementId={previewMode ? null : selectedElementId}
+                    editingElementId={previewMode ? null : editingElementId}
                     previewMode={previewMode}
                     onSelectElement={(id, opts) => {
                       selectElement(id, opts);
                       if (id && !multiSelectMode && !opts?.shift && !opts?.toggle) {
-                        setMobilePropsOpen(true);
+                        const targetEl = useEditorStore.getState().elements[id];
+                        if (
+                          targetEl?.element_type === "text" &&
+                          (targetEl.source_type === "original" || targetEl.source_type === "ocr")
+                        ) {
+                          setEditingElement(
+                            id,
+                            opts?.clientX !== undefined && opts?.clientY !== undefined
+                              ? { x: opts.clientX, y: opts.clientY }
+                              : null
+                          );
+                        } else {
+                          setMobilePropsOpen(true);
+                        }
                       }
                     }}
+                    onStartInlineEdit={(id, pt) => setEditingElement(id, pt ?? null)}
                     onUpdateElement={(id, patch) => {
                       const curr = useEditorStore.getState().elements[id];
                       if (!curr) return;
