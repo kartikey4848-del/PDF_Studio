@@ -139,6 +139,9 @@ export function FabricEditingLayer({
         );
 
       const ev = opt.e as MouseEvent | undefined;
+      if (hit && hit.element_type === "text") {
+        ev?.preventDefault?.();
+      }
       onSelectRef.current(hit ? hit.id : null, {
         shift: Boolean(ev?.shiftKey),
         toggle: Boolean(ev?.ctrlKey || ev?.metaKey),

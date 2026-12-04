@@ -91,7 +91,7 @@ export function ExtractedTextOverlay({
   );
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-10">
+    <div className="pointer-events-none absolute inset-0">
       {/* 1. Opaque masks covering original PDF.js glyphs for deleted, modified, or shifted elements */}
       {originalAndOcr.map((el) => {
         if (el.is_deleted && el.properties.merged_into) return null;

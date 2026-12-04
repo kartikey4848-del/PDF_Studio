@@ -73,6 +73,7 @@ export default function EditorPage() {
     setEditingElement,
     updateLiveParagraph,
     commitParagraphEdit,
+    cancelParagraphEdit,
     selectElement,
     mergeSelectedTextElements,
     executeCommand,
@@ -452,7 +453,7 @@ export default function EditorPage() {
                     }}
                     onLiveParagraphChange={updateLiveParagraph}
                     onCommitParagraphEdit={commitParagraphEdit}
-                    onCancelEdit={() => setEditingElement(null)}
+                    onCancelEdit={cancelParagraphEdit}
                     showHitboxes={!previewMode}
                   />
                   <FabricEditingLayer

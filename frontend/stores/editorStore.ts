@@ -68,6 +68,7 @@ interface EditorState {
     plainText: string,
     measuredHeightPts: number
   ) => void;
+  cancelParagraphEdit: () => void;
   selectElement: (
     elementId: string | null,
     opts?: { shift?: boolean; toggle?: boolean }
@@ -273,6 +274,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
   setMultiSelectMode: (multiSelectMode) => set({ multiSelectMode }),
   setEditingElement: (elementId, clickPoint = null) => {
+    const state = get();
+    const prevId = state.editingElementId;
+    if (prevId && prevId !== elementId) {
+      const prevEl = state.elements[prevId];
+      const snap = state.editingBeforeSnapshot;
+      if (prevEl && snap) {
+        const changed =
+          snap.content !== prevEl.content ||
+          JSON.stringify(snap.properties.runs || []) !==
+            JSON.stringify(prevEl.properties.runs || []);
+        if (changed) {
+          const cmdType: EditorCommandType =
+            prevEl.source_type === "original" || prevEl.source_type === "ocr"
+              ? "REPLACE_TEXT"
+              : "UPDATE_TEXT";
+          get().executeCommand(cmdType, prevId, prevEl, snap);
+        }
+      }
+    }
+
     if (!elementId) {
       set({
         editingElementId: null,
@@ -310,6 +331,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
   commitParagraphEdit: (elementId, runs, plainText, measuredHeightPts) => {
     const state = get();
+    if (state.editingElementId !== elementId) {
+      return;
+    }
     const curr = state.elements[elementId];
     const snapshot = state.editingBeforeSnapshot;
     if (!curr) {
@@ -344,6 +368,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           ? "REPLACE_TEXT"
           : "UPDATE_TEXT";
       get().executeCommand(cmdType, elementId, updated, snapshot);
+    }
+  },
+  cancelParagraphEdit: () => {
+    const state = get();
+    const id = state.editingElementId;
+    const snapshot = state.editingBeforeSnapshot;
+    if (id && snapshot) {
+      set((curr) => ({
+        elements: { ...curr.elements, [id]: snapshot },
+        editingElementId: null,
+        editingClickPoint: null,
+        editingBeforeSnapshot: null,
+      }));
+    } else {
+      set({
+        editingElementId: null,
+        editingClickPoint: null,
+        editingBeforeSnapshot: null,
+      });
     }
   },
   selectElement: (elementId, opts) => {
@@ -703,7 +746,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     };
 
     state.executeCommand("ADD_TEXT", id, newEl, null);
-    set({ selectedElementId: id });
+    set({
+      selectedElementId: id,
+      selectedElementIds: [id],
+      editingElementId: id,
+      editingClickPoint: null,
+      editingBeforeSnapshot: structuredClone(newEl),
+    });
     return id;
   },
 

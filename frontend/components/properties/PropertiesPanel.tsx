@@ -202,48 +202,36 @@ export function PropertiesPanel({
       {/* Text properties */}
       {(element.element_type === "text" || element.element_type === "signature") && (
         <div className="space-y-3">
-          {originalContent && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
-              <p className="font-medium text-slate-500">Original PDF Text</p>
-              <p className="mt-0.5 text-slate-700">{originalContent}</p>
+          {element.element_type === "text" ? (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2.5 text-xs text-blue-900">
+              <p className="font-semibold">In-Place Editing Active</p>
+              <p className="mt-0.5 text-blue-800">
+                Click directly on any paragraph in the PDF page to place your
+                cursor, type, select words, or edit across lines.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="prop-text-content">Signature Label</Label>
+              <Input
+                id="prop-text-content"
+                value={element.content || ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const nextEl = structuredClone(element);
+                  nextEl.content = val;
+                  onChange(element.id, nextEl, "UPDATE_TEXT");
+                }}
+              />
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="prop-text-content">
-              {isOriginal ? "Replacement Text" : "Text Content"}
-            </Label>
-            <textarea
-              id="prop-text-content"
-              rows={5}
-              value={element.content || ""}
-              onChange={(e) => {
-                const val = e.target.value;
-                const nextEl = structuredClone(element);
-                nextEl.content = val;
-                nextEl.properties = {
-                  ...nextEl.properties,
-                  runs: [
-                    {
-                      text: val,
-                      bold: Boolean(nextEl.properties.bold),
-                      italic: Boolean(nextEl.properties.italic),
-                      underline: Boolean(nextEl.properties.underline),
-                      color: nextEl.properties.color || "#000000",
-                      font_family: nextEl.properties.font_family || "Helvetica",
-                      font_size: nextEl.properties.font_size || 12,
-                    },
-                  ],
-                };
-                onChange(
-                  element.id,
-                  nextEl,
-                  isOriginal ? "REPLACE_TEXT" : "UPDATE_TEXT"
-                );
-              }}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
-          </div>
+          {originalContent && element.content !== originalContent && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+              <p className="font-medium text-slate-500">Original PDF Text</p>
+              <p className="mt-0.5 line-clamp-3 text-slate-700">{originalContent}</p>
+            </div>
+          )}
 
           {hasOverflow && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">

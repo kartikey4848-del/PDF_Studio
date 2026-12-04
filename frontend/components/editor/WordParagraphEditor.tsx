@@ -203,22 +203,23 @@ export function WordParagraphEditor({
   scaleRef.current = scale;
   const propsRef = useRef(properties);
   propsRef.current = properties;
+  const cancelledRef = useRef(false);
 
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
+    cancelledRef.current = false;
 
     const runs = normalizeRuns(initialContent, properties);
     el.innerHTML = runsToEditorHtml(runs, properties, scale);
-    el.focus();
 
-    if (clickPoint) {
-      requestAnimationFrame(() => {
-        if (editorRef.current) {
-          placeCaretAtPoint(editorRef.current, clickPoint.x, clickPoint.y);
-        }
-      });
-    }
+    requestAnimationFrame(() => {
+      if (!editorRef.current) return;
+      editorRef.current.focus();
+      if (clickPoint) {
+        placeCaretAtPoint(editorRef.current, clickPoint.x, clickPoint.y);
+      }
+    });
     // Initialize contenteditable DOM only when switching edited elementId or zoom
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elementId, scale]);
@@ -253,6 +254,7 @@ export function WordParagraphEditor({
         }
       }}
       onBlur={() => {
+        if (cancelledRef.current) return;
         const res = measureAndSerialize();
         if (res) {
           onCommitAndClose(res.runs, res.plainText, res.measuredHeightPts);
@@ -265,12 +267,8 @@ export function WordParagraphEditor({
 
         if (e.key === "Escape") {
           e.preventDefault();
-          const res = measureAndSerialize();
-          if (res) {
-            onCommitAndClose(res.runs, res.plainText, res.measuredHeightPts);
-          } else {
-            onCancel();
-          }
+          cancelledRef.current = true;
+          onCancel();
           return;
         }
 
@@ -303,7 +301,7 @@ export function WordParagraphEditor({
         textAlign: properties.align || "left",
         backgroundColor: properties.background_color || "#ffffff",
       }}
-      className="pointer-events-auto absolute z-30 cursor-text rounded-[2px] px-[1px] py-0 outline-2 outline-blue-600 ring-2 ring-blue-500/20 shadow-xs whitespace-pre-wrap break-words"
+      className="pointer-events-auto absolute z-40 cursor-text rounded-[2px] px-[1px] py-0 outline-2 outline-blue-600 ring-2 ring-blue-500/20 shadow-xs whitespace-pre-wrap break-words"
     />
   );
 }
